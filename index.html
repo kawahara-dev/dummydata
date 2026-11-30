@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ダミーテストデータ生成ツール</title>
+<style>
+:root { font: 100%/1.6 system-ui, sans-serif; color: #192e33; background: #eff4f3; accent-color: #14685d; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 1100px; margin: auto; padding: 32px 18px 50px; }
+header { border-top: 5px solid #14685d; padding: 20px 0; }
+h1, h2, p { margin: 0 0 12px; }
+h1 { font-size: clamp(1.65rem, 5vw, 2.6rem); }
+h2 { font-size: 1.25rem; }
+section { background: white; border: 1px solid #cfddda; border-radius: 12px; margin-bottom: 16px; padding: clamp(14px, 3vw, 26px); }
+fieldset { margin: 12px 0; border: 1px solid #cfddda; border-radius: 7px; min-width: 0; }
+legend, label[for="count"] { font-weight: 600; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr)); gap: 8px 14px; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, select, input[type="text"], textarea { border: 1px solid #76938d; border-radius: 6px; background: white; padding: 5px 10px; }
+button:not(:disabled) { cursor: pointer; }
+button:hover:not(:disabled) { background: #e5f5ef; }
+button.primary, button.primary:hover:not(:disabled) { background: #14685d; color: white; font-weight: 650; }
+button:disabled { opacity: .55; }
+#count { width: 7rem; }
+.error, [data-error="true"] { color: #a12627; }
+[role="status"]:empty, .error:empty { margin: 0; }
+.scroll { overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .9rem; white-space: nowrap; }
+th, td { padding: 8px; text-align: left; border-bottom: 1px solid #dae5e3; }
+th { background: #eff5f4; }
+textarea { display: block; width: 100%; resize: vertical; }
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>ダミーテストデータ生成ツール</h1>
+<p>開発・テスト用の合成データです。住所と電話番号は架空の表記です。送信・発信・配送には使わないでください。</p>
+</header>
+<section aria-labelledby="settings-title">
+<h2 id="settings-title">生成設定</h2>
+<div class="toolbar">
+<label for="count">件数（1〜1000）</label>
+<input id="count" type="text" inputmode="numeric" value="10" autocomplete="off" aria-describedby="count-error">
+</div>
+<p class="error" id="count-error" aria-live="polite"></p>
+<fieldset id="field-group" aria-describedby="field-error">
+<legend>生成項目</legend>
+<div id="fields" class="fields"></div>
+</fieldset>
+<p class="error" id="field-error" aria-live="polite"></p>
+<button id="generate" class="primary" type="button">生成</button>
+<p id="generation-status" role="status"></p>
+</section>
+<section aria-labelledby="preview-title">
+<h2 id="preview-title">プレビュー</h2>
+<div class="toolbar">
+<button id="previous" type="button" disabled>前へ</button>
+<button id="next" type="button" disabled>次へ</button>
+<span id="range" aria-live="polite">生成するとデータを表示します。</span>
+</div>
+<div id="preview" class="scroll" role="region" aria-label="生成結果の表" tabindex="0" hidden></div>
+</section>
+<section aria-labelledby="output-title">
+<h2 id="output-title">出力</h2>
+<div class="toolbar">
+<label>形式 <select id="format">
+<option value="csv">CSV</option>
+<option value="json">JSON</option>
+<option value="tsv">タブ区切り（TSV）</option>
+</select></label>
+<label>文字コード（ダウンロード用） <select id="encoding">
+<option value="utf8-bom">UTF-8（BOMあり）</option>
+<option value="sjis">Shift_JIS（BOMなし）</option>
+<option value="utf8" hidden disabled>UTF-8（BOMなし・固定）</option>
+</select></label>
+</div>
+<div class="toolbar">
+<button id="copy" type="button" disabled>コピー</button>
+<button id="download" type="button" disabled>ダウンロード</button>
+</div>
+<p id="output-status" role="status"></p>
+<div id="fallback" hidden>
+<label for="manual">手動コピー用テキスト</label>
+<p id="manual-csv-note" hidden>手動コピーでは改行が変わる場合があります。CRLFが必要な場合はCSVをダウンロードしてください。</p>
+<textarea id="manual" rows="8" readonly></textarea>
+</div>
+</section>
+</main>
+<script id="engine">
+'use strict';
+
+const PAGE_SIZE = 50;
+const LIMIT = 1000;
+const DAY = 86400000;
+const FIRST_DATE = Date.UTC(2000, 0, 1);
+const DATE_COUNT = (Date.UTC(2035, 11, 31) - FIRST_DATE) / DAY + 1;
+const SURNAMES = ['山田', '川上', '森下', '石井'];
+const GIVEN_NAMES = ['はな', 'そら', 'あき', 'ゆき'];
+const TOWNS = ['試験町', '見本町', '検証町'];
+const COMPANIES = ['青葉', '白波', '若竹'];
+const pad = (value, length) => String(value).padStart(length, '0');
+
+function parseCount(input) {
+  const value = input.trim();
+  if (!value) throw new Error('件数を入力してください。');
+  if (!/^[0-9]+$/.test(value)) throw new Error('件数は半角数字の整数で入力してください。');
+  const count = Number(value);
+  if (count < 1 || count > LIMIT) throw new Error('件数は1〜1000の範囲で入力してください。');
+  return count;
+}
+
+function randomBelow(size, cryptoSource) {
+  const word = new Uint32Array(1);
+  const limit = 2 ** 32 - (2 ** 32 % size);
+  do { readRandom(cryptoSource, word); } while (word[0] >= limit);
+  return word[0] % size;
+}
+
+function readRandom(cryptoSource, buffer) {
+  try { cryptoSource.getRandomValues(buffer); }
+  catch {
+    throw new Error('ブラウザの乱数取得に失敗しました。');
+  }
+}
+
+function generateId({cryptoSource, ids}) {
+  const bytes = new Uint8Array(6);
+  for (let attempt = 0; attempt < 16; attempt++) {
+    readRandom(cryptoSource, bytes);
+    const id = 'TEST-' + Array.from(bytes, byte => pad(byte.toString(16), 2)).join('').toUpperCase();
+    if (!ids.has(id)) {
+      ids.add(id);
+      return id;
+    }
+  }
+  throw new Error('IDが重複し、16回の試行で一意のIDを取得できませんでした。');
+}
+
+function generateEmail(state) {
+  const index = state.below(state.emailRemaining);
+  const number = state.emailSlots.get(index) ?? index;
+  const last = --state.emailRemaining;
+  state.emailSlots.set(index, state.emailSlots.get(last) ?? last);
+  state.emailSlots.delete(last);
+  return 'user-' + pad(number + 1, 6) + '@example.invalid';
+}
+
+const FIELDS = [
+  {key: 'id', label: 'ID', make: generateId},
+  {key: 'name', label: '氏名', make: s => '試験 ' + s.pick(SURNAMES) + ' ' + s.pick(GIVEN_NAMES)},
+  {key: 'address', label: '住所', make: s => '架空県見本市' + s.pick(TOWNS) +
+    (s.below(9) + 1) + '丁目' + (s.below(99) + 1) + '番' + (s.below(99) + 1) + '号'},
+  {key: 'email', label: 'メールアドレス', make: generateEmail},
+  {key: 'phone', label: '電話番号', make: s => 'XXX-XXXX-' + pad(s.below(10000), 4)},
+  {key: 'company', label: '会社名', make: s => '試験用' + s.pick(COMPANIES) + '株式会社'},
+  {key: 'date', label: '日付', make: s => new Date(FIRST_DATE + s.below(DATE_COUNT) * DAY).toISOString().slice(0, 10)},
+  {key: 'amount', label: '金額', make: s => s.below(10000000)},
+  {key: 'row_no', label: '連番', make: (_, rowNo) => rowNo}
+];
+
+async function generateRows(count, fields, cryptoSource, onProgress = () => {}) {
+  if (typeof cryptoSource?.getRandomValues !== 'function') {
+    throw new Error('ブラウザの乱数機能を利用できません。');
+  }
+  const below = size => randomBelow(size, cryptoSource);
+  const state = {
+    cryptoSource, below, pick: choices => choices[below(choices.length)],
+    ids: new Set(), emailSlots: new Map(), emailRemaining: 999999
+  };
+  const rows = [];
+  for (let first = 0; first < count; first += PAGE_SIZE) {
+    const end = Math.min(first + PAGE_SIZE, count);
+    for (let row = first + 1; row <= end; row++) {
+      rows.push(Object.fromEntries(fields.map(field => [field.key, field.make(state, row)])));
+    }
+    onProgress(end, count);
+    if (end < count) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  return rows;
+}
+
+function csvCell(value) {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+const TSV_ESCAPES = {'\\': '\\\\', '\t': '\\t', '\r': '\\r', '\n': '\\n'};
+
+function tsvCell(value) {
+  return String(value).replace(/[\\\t\r\n]/g, char => TSV_ESCAPES[char]);
+}
+
+function outputRecords(rows, keys) {
+  return [keys, ...rows.map(row => keys.map(key => row[key]))];
+}
+
+function serialize(rows, keys, format) {
+  if (format === 'json') {
+    return JSON.stringify(rows.map(row => Object.fromEntries(keys.map(key => [key, row[key]]))), null, 2) + '\n';
+  }
+  const csv = format === 'csv';
+  const separator = csv ? ',' : '\t';
+  const newline = csv ? '\r\n' : '\n';
+  return outputRecords(rows, keys)
+    .map(record => record.map(csv ? csvCell : tsvCell).join(separator)).join(newline) + newline;
+}
+
+// 標準Shift_JIS。ASCII以外は現在の固定文言と辞書に含まれる文字のみ。
+const SHIFT_JIS = {
+  'あ': 0x82A0, 'き': 0x82AB, 'そ': 0x82BB, 'な': 0x82C8, 'は': 0x82CD, 'ゆ': 0x82E4,
+  'ら': 0x82E7, '丁': 0x929A, '上': 0x8FE3, '下': 0x89BA, '井': 0x88E4, '会': 0x89EF,
+  '号': 0x8D86, '山': 0x8E52, '川': 0x90EC, '市': 0x8E73, '式': 0x8EAE, '本': 0x967B,
+  '架': 0x89CB, '株': 0x8A94, '森': 0x9058, '検': 0x8C9F, '波': 0x9467, '用': 0x9770,
+  '田': 0x9363, '町': 0x92AC, '番': 0x94D4, '白': 0x9492, '目': 0x96DA, '県': 0x8CA7,
+  '石': 0x90CE, '社': 0x8ED0, '空': 0x8BF3, '竹': 0x927C, '若': 0x8EE1, '葉': 0x9774,
+  '見': 0x8CA9, '証': 0x8FD8, '試': 0x8E8E, '青': 0x90C2, '験': 0x8CB1
+};
+
+function validateShiftJis(rows, keys) {
+  outputRecords(rows, keys).forEach((record, line) => {
+    record.forEach((value, column) => {
+      for (const char of String(value)) {
+        if (char.codePointAt(0) > 127 && !Object.hasOwn(SHIFT_JIS, char)) {
+          throw new Error(`同梱のShift_JIS変換表で扱えない文字「${char}」があります（${line + 1}行・${column + 1}列、見出しは1行目）。`);
+        }
+      }
+    });
+  });
+}
+
+function encodeDownload(rows, keys, format, encoding) {
+  if (format === 'json') return new TextEncoder().encode(serialize(rows, keys, format));
+  if (encoding === 'sjis') {
+    validateShiftJis(rows, keys);
+    const bytes = [];
+    for (const char of serialize(rows, keys, format)) {
+      if (Object.hasOwn(SHIFT_JIS, char)) {
+        const code = SHIFT_JIS[char];
+        bytes.push(code >> 8, code & 255);
+      } else {
+        bytes.push(char.charCodeAt(0));
+      }
+    }
+    return Uint8Array.from(bytes);
+  }
+  return new TextEncoder().encode('\uFEFF' + serialize(rows, keys, format));
+}
+</script>
+<script id="ui">
+'use strict';
+
+const $ = id => document.getElementById(id);
+const countInput = $('count');
+const format = $('format');
+const encoding = $('encoding');
+const generateButton = $('generate');
+const fieldInputs = FIELDS.map(field => {
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = true;
+  label.append(input, ' ' + field.label);
+  $('fields').append(label);
+  return input;
+});
+let result = null;
+let page = 0;
+let busy = false;
+let generated = false;
+let lastEncoding = encoding.value;
+let outputRevision = 0;
+
+function selectedFields() {
+  return FIELDS.filter((_, index) => fieldInputs[index].checked);
+}
+
+function validateSettings() {
+  let count, reason = '';
+  try { count = parseCount(countInput.value); }
+  catch (error) { reason = error.message; }
+  $('count-error').textContent = reason;
+  countInput.setAttribute('aria-invalid', String(Boolean(reason)));
+  const fields = selectedFields();
+  $('field-error').textContent = fields.length ? '' : '生成項目を1つ以上選択してください。';
+  return count && fields.length ? {count, fields} : null;
+}
+
+function status(id, message, error = false) {
+  const output = $(id);
+  output.textContent = message;
+  output.dataset.error = String(error);
+}
+
+function clearOutputMessage() {
+  outputRevision++;
+  status('output-status', '');
+  $('fallback').hidden = true;
+  $('manual').value = '';
+  $('manual-csv-note').hidden = true;
+  $('manual').setAttribute('aria-describedby', '');
+}
+
+function updateControls(settings) {
+  countInput.disabled = busy;
+  $('field-group').disabled = busy;
+  generateButton.disabled = busy || !settings;
+  format.disabled = busy;
+  encoding.disabled = busy || format.value === 'json';
+  $('previous').disabled = busy || !result || page === 0;
+  $('next').disabled = busy || !result || (page + 1) * PAGE_SIZE >= result.rows.length;
+  $('copy').disabled = busy || !result;
+  $('download').disabled = busy || !result;
+  $('manual').disabled = busy;
+  $('preview').tabIndex = busy ? -1 : 0;
+}
+
+function renderPreview() {
+  const preview = $('preview');
+  preview.replaceChildren();
+  preview.hidden = !result;
+  if (!result) {
+    $('range').textContent = '生成するとデータを表示します。';
+    return;
+  }
+  const {rows, fields} = result;
+  const start = page * PAGE_SIZE;
+  const end = Math.min(start + PAGE_SIZE, rows.length);
+  $('range').textContent = `全${rows.length}件中 ${start + 1}〜${end}件`;
+  const table = document.createElement('table');
+  const head = table.createTHead().insertRow();
+  for (const field of fields) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = field.label;
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const row of rows.slice(start, end)) {
+    const tr = body.insertRow();
+    for (const field of fields) tr.insertCell().textContent = row[field.key];
+  }
+  preview.append(table);
+}
+
+function settingsChanged() {
+  const hadResult = Boolean(result);
+  result = null;
+  page = 0;
+  clearOutputMessage();
+  status('generation-status', hadResult || generated ? '設定が変更されました。再生成してください。' : '');
+  renderPreview();
+  updateControls(validateSettings());
+}
+
+countInput.addEventListener('input', settingsChanged);
+$('field-group').addEventListener('change', settingsChanged);
+
+generateButton.addEventListener('click', async () => {
+  const settings = validateSettings();
+  if (busy || !settings) return;
+  const restoreFocus = document.activeElement === generateButton;
+  busy = true;
+  updateControls(settings);
+  clearOutputMessage();
+  status('generation-status', '生成を開始しました。');
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const rows = await generateRows(settings.count, settings.fields, globalThis.crypto, (done, total) => {
+      status('generation-status', `生成中… ${done} / ${total}件`);
+    });
+    result = {rows, fields: settings.fields};
+    page = 0;
+    generated = true;
+    generateButton.textContent = '再生成';
+    renderPreview();
+    status('generation-status', `${rows.length}件を生成しました。`);
+  } catch (error) {
+    status('generation-status', '生成に失敗しました。' + error.message, true);
+  } finally {
+    busy = false;
+    updateControls(settings);
+    if (restoreFocus && document.activeElement === document.body) generateButton.focus();
+  }
+});
+
+function movePage(offset) {
+  if (busy || !result) return;
+  const next = page + offset;
+  if (next < 0 || next * PAGE_SIZE >= result.rows.length) return;
+  const source = $(offset < 0 ? 'previous' : 'next');
+  const hadFocus = document.activeElement === source;
+  page = next;
+  renderPreview();
+  updateControls(validateSettings());
+  if (hadFocus && source.disabled) $(offset < 0 ? 'next' : 'previous').focus();
+}
+
+$('previous').addEventListener('click', () => movePage(-1));
+$('next').addEventListener('click', () => movePage(1));
+format.addEventListener('change', () => {
+  encoding.value = format.value === 'json' ? 'utf8' : lastEncoding;
+  clearOutputMessage();
+  updateControls(validateSettings());
+});
+encoding.addEventListener('change', () => {
+  lastEncoding = encoding.value;
+  clearOutputMessage();
+});
+
+$('copy').addEventListener('click', async () => {
+  if (busy || !result) return;
+  const snapshot = result;
+  const selectedFormat = format.value;
+  const keys = snapshot.fields.map(field => field.key);
+  const output = serialize(snapshot.rows, keys, selectedFormat);
+  clearOutputMessage();
+  const revision = outputRevision;
+  const focused = document.activeElement;
+  try {
+    await navigator.clipboard.writeText(output);
+    if (revision !== outputRevision) return;
+    status('output-status', `${snapshot.rows.length}件をコピーしました。`);
+  } catch {
+    if (revision !== outputRevision) return;
+    $('manual').value = output;
+    $('fallback').hidden = false;
+    const isCsv = selectedFormat === 'csv';
+    if (isCsv) {
+      $('manual-csv-note').hidden = false;
+      $('manual').setAttribute('aria-describedby', 'manual-csv-note');
+    }
+    if (document.activeElement === focused) {
+      $('manual').focus();
+      $('manual').select();
+    }
+    status('output-status', `クリップボードを利用できませんでした。欄から${snapshot.rows.length}件を手動でコピーできます。`);
+  }
+});
+
+$('download').addEventListener('click', () => {
+  if (busy || !result) return;
+  const selectedFormat = format.value;
+  const keys = result.fields.map(field => field.key);
+  clearOutputMessage();
+  try {
+    const bytes = encodeDownload(result.rows, keys, selectedFormat, encoding.value);
+    const blob = new Blob([bytes], {type: 'application/octet-stream'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    try {
+      link.href = url;
+      link.download = 'dummy-data.' + selectedFormat;
+      document.body.append(link);
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    status('output-status', `${result.rows.length}件のダウンロードを開始しました。`);
+  } catch (error) {
+    status('output-status', 'ダウンロードに失敗しました。' + error.message, true);
+  }
+});
+
+updateControls(validateSettings());
+</script>
+</body>
+</html>
